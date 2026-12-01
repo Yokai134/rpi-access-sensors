@@ -1,0 +1,6 @@
+@Sensors.Api_HostAddress = http://localhost:5243
+
+GET {{Sensors.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
