@@ -13,56 +13,43 @@ using Sensors.Core.Settings;
 namespace Sensors.Infrastructure.Sensors;
 
 /// <summary>
-/// Эмулятор считывателя карт. Генерирует случайные события прохода.
+/// Эмулятор считывателя. Делает вид, что читает карту, и ищет юзера в базе.
 /// </summary>
 public class SimulatedSensor : ISensor
 {
     private readonly ILogger<SimulatedSensor> _logger;
     private readonly AccessSettings _settings;
+    private readonly IUserRepository _userRepository;
     private readonly Random _random = new();
 
-    /// <summary>
-    /// Инициализирует эмулятор сенсора.
-    /// </summary>
-    /// <param name="logger">Логгер для вывода информации.</param>
-    /// <param name="settings">Настройки с ID двери.</param>
-    public SimulatedSensor(ILogger<SimulatedSensor> logger, AccessSettings settings)
+    public SimulatedSensor(ILogger<SimulatedSensor> logger, AccessSettings settings, IUserRepository userRepository)
     {
         _logger = logger;
         _settings = settings;
+        _userRepository = userRepository;
     }
 
-    /// <summary>
-    /// Асинхронно генерирует событие прохода.
-    /// Пока базы данных нет, возвращает случайный результат (50/50).
-    /// </summary>
     public async Task<AccessEvent> ReadAsync(AccessType type, CancellationToken ct = default)
     {
-        // Имитация задержки чтения карты
         await Task.Delay(300, ct);
 
-        // Случайное решение (пока без базы)
-        var isGranted = _random.Next(2) == 1;
+        // Имитируем, что считалась карта "12345" (или "99999" - несуществующая)
+        var cardNumber = _random.Next(2) == 1 ? "12345" : "99999";
+
+        // Ищем юзера в базе по номеру карты
+        var user = await _userRepository.GetByCardNumberAsync(cardNumber, ct);
 
         var accessEvent = new AccessEvent
         {
-            // Временно случайный ID. Позже будет ID из базы данных.
-            UserId = Guid.NewGuid(),
-
-            // ID двери берем из настроек
+            UserId = user?.Id, // Если нашли - реальный ID, если нет - null
             DeviceId = _settings.MainDoorId,
-
             Type = type,
-            IsGranted = isGranted,
-            Reason = isGranted ? DenialReason.None : DenialReason.NoCard,
-            Description = isGranted ? "Успешный проход" : "Карта не найдена"
+            IsGranted = user != null, // Пропускаем только если нашли в базе
+            Reason = user != null ? DenialReason.None : DenialReason.NoCard,
+            Description = user != null ? "Успешный проход" : $"Неизвестная карта: {cardNumber}"
         };
 
-        _logger.LogInformation(
-            "Событие прохода: {IsGranted}. Дверь: {DeviceId}",
-            accessEvent.IsGranted,
-            accessEvent.DeviceId);
-
+        _logger.LogInformation("Событие: {IsGranted}. Карта: {CardNumber}", accessEvent.IsGranted, cardNumber);
         return accessEvent;
     }
 }
