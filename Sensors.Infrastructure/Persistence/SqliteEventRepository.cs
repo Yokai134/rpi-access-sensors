@@ -7,20 +7,22 @@ using System.Threading.Tasks;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Sensors.Core.Abstractions;
+using Sensors.Core.Enums;
 using Sensors.Core.Models;
 
 namespace Sensors.Infrastructure.Persistence;
 
 /// <summary>
-/// Репозиторий для работы с историей проходов в базе данных.
+/// Репозиторий для работы с логами событий в базе данных SQLite.
 /// </summary>
 public class SqliteEventRepository : IEventRepository
 {
     private readonly string _connectionString;
+
     public SqliteEventRepository(string connectionString) => _connectionString = connectionString;
 
     /// <summary>
-    /// Сохраняет факт прохода (успешный или нет) в базу данных.
+    /// Сохраняет событие прохода в базу данных.
     /// </summary>
     public async Task AddAsync(AccessEvent accessEvent, CancellationToken ct = default)
     {
@@ -28,10 +30,9 @@ public class SqliteEventRepository : IEventRepository
         var sql = @"INSERT INTO AccessEvents (Id, Timestamp, UserId, DeviceId, Type, IsGranted, Reason, Description) 
                     VALUES (@Id, @Timestamp, @UserId, @DeviceId, @Type, @IsGranted, @Reason, @Description)";
 
-        // SQLite не понимает некоторые типы C#, поэтому приводим их к строкам/числам
         await connection.ExecuteAsync(sql, new
         {
-            accessEvent.Id,
+            Id = accessEvent.Id.ToString(),
             Timestamp = accessEvent.Timestamp.ToString("O"),
             UserId = accessEvent.UserId?.ToString(),
             DeviceId = accessEvent.DeviceId.ToString(),
@@ -43,11 +44,35 @@ public class SqliteEventRepository : IEventRepository
     }
 
     /// <summary>
-    /// Возвращает всю историю проходов (для отображения на сайте).
+    /// Возвращает историю всех событий из базы данных.
     /// </summary>
     public async Task<IEnumerable<AccessEvent>> GetAllAsync(CancellationToken ct = default)
     {
         using var connection = new SqliteConnection(_connectionString);
-        return await connection.QueryAsync<AccessEvent>("SELECT * FROM AccessEvents ORDER BY Timestamp DESC");
+        var sql = "SELECT * FROM AccessEvents ORDER BY Timestamp DESC";
+
+        // Получаем сырые данные (в виде словарей)
+        var rawEvents = await connection.QueryAsync(sql);
+
+        var events = new List<AccessEvent>();
+
+        foreach (var row in rawEvents)
+        {
+            // Вручную собираем объект, чтобы избежать ошибок Dapper с Guid
+            var ev = new AccessEvent
+            {
+                Id = Guid.Parse((string)row.Id),
+                Timestamp = DateTime.Parse((string)row.Timestamp),
+                UserId = string.IsNullOrEmpty((string)row.UserId) ? null : Guid.Parse((string)row.UserId),
+                DeviceId = Guid.Parse((string)row.DeviceId),
+                Type = (AccessType)Convert.ToInt32(row.Type),
+                IsGranted = Convert.ToInt32(row.IsGranted) == 1,
+                Reason = (DenialReason)Convert.ToInt32(row.Reason),
+                Description = (string)row.Description
+            };
+            events.Add(ev);
+        }
+
+        return events;
     }
 }

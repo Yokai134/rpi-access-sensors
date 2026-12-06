@@ -21,6 +21,14 @@ public interface IUserRepository
     Task<User?> GetByCardNumberAsync(string cardNumber, CancellationToken ct = default);
 
     /// <summary>
+    /// Найти пользователя по его уникальному идентификатору.
+    /// </summary>
+    /// <param name="id">Идентификатор пользователя.</param>
+    /// <param name="ct">Токен отмены операции.</param>
+    /// <returns>Найденный пользователь или null.</returns>
+    Task<User?> GetByIdAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>
     /// Добавить нового пользователя в базу данных.
     /// </summary>
     /// <param name="user">Объект пользователя.</param>

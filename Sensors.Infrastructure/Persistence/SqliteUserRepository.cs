@@ -12,31 +12,49 @@ using Sensors.Core.Models;
 namespace Sensors.Infrastructure.Persistence;
 
 /// <summary>
-/// Репозиторий для работы с пользователями в базе данных.
+/// Реализация репозитория пользователей для SQLite.
 /// </summary>
 public class SqliteUserRepository : IUserRepository
 {
     private readonly string _connectionString;
+
     public SqliteUserRepository(string connectionString) => _connectionString = connectionString;
 
     /// <summary>
-    /// Ищет пользователя по номеру его карты (для проверки доступа).
+    /// Ищет пользователя по номеру карты.
     /// </summary>
+    /// <param name="cardNumber">Номер карты.</param>
+    /// <param name="ct">Токен отмены.</param>
+    /// <returns>Пользователь или null.</returns>
     public async Task<User?> GetByCardNumberAsync(string cardNumber, CancellationToken ct = default)
     {
         using var connection = new SqliteConnection(_connectionString);
-        // Dapper автоматически маппит колонки из БД в свойства класса User
-        var sql = "SELECT * FROM Users WHERE CardNumber = @CardNumber LIMIT 1";
-        return await connection.QueryFirstOrDefaultAsync<User>(sql, new { CardNumber = cardNumber });
+        return await connection.QueryFirstOrDefaultAsync<User>(
+            "SELECT * FROM Users WHERE CardNumber = @CardNumber LIMIT 1", new { CardNumber = cardNumber });
     }
 
     /// <summary>
-    /// Добавляет нового пользователя в базу (например, при зачислении).
+    /// Ищет пользователя по ID.
     /// </summary>
+    /// <param name="id">Идентификатор пользователя.</param>
+    /// <param name="ct">Токен отмены.</param>
+    /// <returns>Пользователь или null.</returns>
+    public async Task<User?> GetByIdAsync(Guid id, CancellationToken ct = default)
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        return await connection.QueryFirstOrDefaultAsync<User>(
+            "SELECT * FROM Users WHERE Id = @Id LIMIT 1", new { Id = id.ToString() });
+    }
+
+    /// <summary>
+    /// Добавляет пользователя в базу.
+    /// </summary>
+    /// <param name="user">Объект пользователя.</param>
+    /// <param name="ct">Токен отмены.</param>
     public async Task AddAsync(User user, CancellationToken ct = default)
     {
         using var connection = new SqliteConnection(_connectionString);
-        var sql = "INSERT INTO Users (Id, FullName, CardNumber, Role, IsActive) VALUES (@Id, @FullName, @CardNumber, @Role, @IsActive)";
-        await connection.ExecuteAsync(sql, user);
+        await connection.ExecuteAsync(
+            "INSERT INTO Users (Id, FullName, CardNumber, Role, IsActive) VALUES (@Id, @FullName, @CardNumber, @Role, @IsActive)", user);
     }
 }

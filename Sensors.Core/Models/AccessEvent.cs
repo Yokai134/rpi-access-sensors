@@ -22,7 +22,7 @@ public class AccessEvent
     public Guid? UserId { get; set; }
 
     /// <summary>Идентификатор устройства (двери), где произошло событие.</summary>
-    public Guid? DeviceId { get; set; }
+    public Guid DeviceId { get; set; }
 
     /// <summary>Тип доступа (карта, лицо, кнопка, API).</summary>
     public AccessType Type { get; set; }
