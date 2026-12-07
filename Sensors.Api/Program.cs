@@ -78,6 +78,44 @@ app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo
 }).WithTags("Events");
 
 /// <summary>
+/// Авторизация пользователя и выдача токена.
+/// </summary>
+/// <param name="req">DTO с логином и паролем.</param>
+/// <param name="userRepo">Репозиторий для проверки пользователя в БД.</param>
+/// <returns>Токен и данные пользователя, либо 401.</returns>
+app.MapPost("/api/auth/login", async (LoginRequest req, IUserRepository userRepo) =>
+{
+    // Ищем пользователя по номеру карты
+    var user = await userRepo.GetByCardNumberAsync(req.Login);
+
+    // Если пользователь не найден или заблокирован - отказ
+    if (user == null || !user.IsActive)
+        return Results.Unauthorized();
+
+    // Генерируем токен (в реальной системе здесь был бы JWT)
+    var token = Guid.NewGuid().ToString();
+
+    return Results.Ok(new LoginResponse
+    {
+        Token = token,
+        FullName = user.FullName,
+        Role = user.Role.ToString()
+    });
+}).WithTags("Auth");
+
+/// <summary>
+/// Добавить нового пользователя в базу данных (для тестов).
+/// </summary>
+/// <param name="user">Объект пользователя.</param>
+/// <param name="repo">Репозиторий пользователей.</param>
+/// <returns>Результат операции.</returns>
+app.MapPost("/api/users", async (User user, IUserRepository repo) =>
+{
+    await repo.AddAsync(user);
+    return Results.Ok(new { status = "created", id = user.Id });
+}).WithTags("Users");
+
+/// <summary>
 /// Принять новое событие (с валидацией).
 /// </summary>
 /// <param name="req">DTO запроса.</param>
