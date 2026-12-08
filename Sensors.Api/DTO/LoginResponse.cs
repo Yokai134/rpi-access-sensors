@@ -5,6 +5,11 @@
 /// </summary>
 public class LoginResponse
 {
+    /// <summary>
+    /// Guid пользователя
+    /// </summary>
+    public Guid UserId { get; set; }
+
     /// <summary>Уникальный токен доступа (Guid).</summary>
     public string Token { get; set; } = string.Empty;
 

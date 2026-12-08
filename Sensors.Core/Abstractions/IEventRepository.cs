@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
+
 namespace Sensors.Core.Abstractions;
 
 /// <summary>
@@ -20,9 +21,13 @@ public interface IEventRepository
     Task AddAsync(AccessEvent accessEvent, CancellationToken ct = default);
 
     /// <summary>
-    /// Получить всю историю событий.
+    /// Получить историю событий с фильтрацией и пагинацией.
     /// </summary>
+    /// <param name="dateFrom">Фильтр по дате (начало периода).</param>
+    /// <param name="granted">Фильтр по статусу (true - только пропущенные, false - только отказы, null - все).</param>
+    /// <param name="page">Номер страницы (начиная с 1).</param>
+    /// <param name="pageSize">Количество записей на странице.</param>
     /// <param name="ct">Токен отмены операции.</param>
     /// <returns>Коллекция событий.</returns>
-    Task<IEnumerable<AccessEvent>> GetAllAsync(CancellationToken ct = default);
+    Task<IEnumerable<AccessEvent>> GetAllAsync(DateTime? dateFrom = null, bool? granted = null, int page = 1, int pageSize = 20, CancellationToken ct = default);
 }

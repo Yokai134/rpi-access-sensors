@@ -35,6 +35,15 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddCors(options => options.AddPolicy("AllowAll", p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
 
+// Регистрируем HttpClient для связи с Actuator
+builder.Services.AddHttpClient("Actuator", client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ApiUrls:Actuator"] ?? "https://localhost:7002");
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true
+});
+
 var app = builder.Build();
 
 if (app.Environment.IsDevelopment())
@@ -50,32 +59,6 @@ using (var scope = app.Services.CreateScope())
     scope.ServiceProvider.GetRequiredService<DatabaseInitializer>().Initialize();
 }
 
-/// <summary>
-/// Получить историю событий (с ФИО пользователей).
-/// </summary>
-/// <param name="repo">Репозиторий событий.</param>
-/// <param name="userRepo">Репозиторий пользователей.</param>
-/// <returns>Список событий.</returns>
-app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo) =>
-{
-    var events = await repo.GetAllAsync();
-    var dtos = new List<AccessEventLogDto>();
-
-    foreach (var ev in events)
-    {
-        var user = ev.UserId.HasValue ? await userRepo.GetByIdAsync(ev.UserId.Value) : null;
-        dtos.Add(new AccessEventLogDto
-        {
-            Id = ev.Id,
-            Timestamp = ev.Timestamp,
-            UserFullName = user?.FullName ?? "Неизвестный",
-            DeviceId = ev.DeviceId,
-            IsGranted = ev.IsGranted,
-            Reason = ev.Reason.ToString()
-        });
-    }
-    return Results.Ok(dtos);
-}).WithTags("Events");
 
 /// <summary>
 /// Авторизация пользователя и выдача токена.
@@ -97,6 +80,7 @@ app.MapPost("/api/auth/login", async (LoginRequest req, IUserRepository userRepo
 
     return Results.Ok(new LoginResponse
     {
+        UserId = user.Id,
         Token = token,
         FullName = user.FullName,
         Role = user.Role.ToString()
@@ -116,29 +100,79 @@ app.MapPost("/api/users", async (User user, IUserRepository repo) =>
 }).WithTags("Users");
 
 /// <summary>
-/// Принять новое событие (с валидацией).
+/// Получить историю событий (с ФИО, фильтрами и пагинацией).
 /// </summary>
-/// <param name="req">DTO запроса.</param>
 /// <param name="repo">Репозиторий событий.</param>
-/// <param name="validator">Валидатор правил.</param>
-/// <returns>Результат операции.</returns>
-app.MapPost("/api/events", async (CreateAccessEventRequest req, IEventRepository repo, EventValidator validator) =>
+/// <param name="userRepo">Репозиторий пользователей.</param>
+/// <param name="dateFrom">Фильтр по дате (опционально).</param>
+/// <param name="granted">Фильтр по статусу (опционально).</param>
+/// <param name="page">Номер страницы (по умолчанию 1).</param>
+/// <param name="pageSize">Размер страницы (по умолчанию 20).</param>
+/// <returns>Список событий.</returns>
+app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo, DateTime? dateFrom, bool? granted, int page = 1, int pageSize = 20) =>
 {
-    var ev = new AccessEvent
+    var events = await repo.GetAllAsync(dateFrom, granted, page, pageSize);
+    var dtos = new List<AccessEventLogDto>();
+
+    foreach (var ev in events)
     {
-        UserId = req.UserId,
-        DeviceId = req.DeviceId,
-        Type = (AccessType)req.Type,
-        IsGranted = req.IsGranted,
-        Reason = (DenialReason)req.Reason,
-        Description = req.Description
-    };
-
-    var (isValid, error) = await validator.ValidateAsync(ev);
-    if (!isValid) return Results.BadRequest(new { error });
-
-    await repo.AddAsync(ev);
-    return Results.Ok(new { id = ev.Id });
+        var user = ev.UserId.HasValue ? await userRepo.GetByIdAsync(ev.UserId.Value) : null;
+        dtos.Add(new AccessEventLogDto
+        {
+            Id = ev.Id,
+            Timestamp = ev.Timestamp,
+            UserFullName = user?.FullName ?? "Неизвестный",
+            DeviceId = ev.DeviceId,
+            IsGranted = ev.IsGranted,
+            Reason = ev.Reason.ToString()
+        });
+    }
+    return Results.Ok(dtos);
 }).WithTags("Events");
+
+/// <summary>
+/// Запрос на открытие двери с Дашборда (по ID пользователя).
+/// </summary>
+/// <param name="userId">ID пользователя, запрашивающего доступ.</param>
+/// <param name="httpClientFactory">Фабрика для отправки команды в Actuator.</param>
+/// <param name="userRepo">Репозиторий пользователей.</param>
+/// <param name="eventRepo">Репозиторий событий.</param>
+/// <returns>Результат операции.</returns>
+app.MapPost("/api/access/request", async (AccessRequestDto req, IHttpClientFactory httpClientFactory, IUserRepository userRepo, IEventRepository eventRepo, HttpContext context) =>
+{
+    var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
+
+    var user = await userRepo.GetByIdAsync(req.UserId);
+    if (user == null || !user.IsActive)
+        return Results.BadRequest(new { error = "Доступ запрещен" });
+
+    try
+    {
+        var client = httpClientFactory.CreateClient("Actuator");
+        client.DefaultRequestHeaders.Authorization =
+          new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        var response = await client.PostAsJsonAsync("/api/open", new { UserId = user.Id });
+
+        if (!response.IsSuccessStatusCode)
+            return Results.Problem("Ошибка при открытии двери в Actuator");
+
+        var ev = new AccessEvent
+        {
+            UserId = user.Id,
+            DeviceId = Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            Type = AccessType.Api,
+            IsGranted = true,
+            Reason = DenialReason.None,
+            Description = "Удаленное открытие с Дашборда"
+        };
+        await eventRepo.AddAsync(ev);
+
+        return Results.Ok(new { status = "opened" });
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem($"Ошибка связи: {ex.Message}");
+    }
+}).WithTags("Access");
 
 app.Run();

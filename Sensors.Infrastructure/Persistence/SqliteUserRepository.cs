@@ -49,7 +49,7 @@ public class SqliteUserRepository : IUserRepository
     {
         using var connection = new SqliteConnection(_connectionString);
         var rawUser = await connection.QueryFirstOrDefaultAsync(
-            "SELECT * FROM Users WHERE Id = @Id LIMIT 1", new { Id = id.ToString() });
+            "SELECT * FROM Users WHERE Id = @Id COLLATE NOCASE LIMIT 1", new { Id = id.ToString() });
 
         if (rawUser == null) return null;
 

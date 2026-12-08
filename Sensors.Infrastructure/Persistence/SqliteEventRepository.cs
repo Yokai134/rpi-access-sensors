@@ -44,22 +44,38 @@ public class SqliteEventRepository : IEventRepository
     }
 
     /// <summary>
-    /// Возвращает историю всех событий из базы данных.
+    /// Возвращает историю событий с учетом фильтров и пагинации.
     /// </summary>
-    public async Task<IEnumerable<AccessEvent>> GetAllAsync(CancellationToken ct = default)
+    public async Task<IEnumerable<AccessEvent>> GetAllAsync(DateTime? dateFrom = null, bool? granted = null, int page = 1, int pageSize = 20, CancellationToken ct = default)
     {
         using var connection = new SqliteConnection(_connectionString);
-        var sql = "SELECT * FROM AccessEvents ORDER BY Timestamp DESC";
 
-        // Получаем сырые данные (в виде словарей)
-        var rawEvents = await connection.QueryAsync(sql);
+        // Базовый запрос
+        var sql = "SELECT * FROM AccessEvents WHERE 1=1";
+
+        // Добавляем фильтры
+        if (dateFrom.HasValue)
+            sql += " AND Timestamp >= @DateFrom";
+        if (granted.HasValue)
+            sql += " AND IsGranted = @Granted";
+
+        // Сортировка и пагинация
+        sql += " ORDER BY Timestamp DESC LIMIT @PageSize OFFSET @Offset";
+
+        var offset = (page - 1) * pageSize;
+
+        var rawEvents = await connection.QueryAsync(sql, new
+        {
+            DateFrom = dateFrom?.ToString("O"),
+            Granted = granted.HasValue ? (granted.Value ? 1 : 0) : (int?)null,
+            PageSize = pageSize,
+            Offset = offset
+        });
 
         var events = new List<AccessEvent>();
-
         foreach (var row in rawEvents)
         {
-            // Вручную собираем объект, чтобы избежать ошибок Dapper с Guid
-            var ev = new AccessEvent
+            events.Add(new AccessEvent
             {
                 Id = Guid.Parse((string)row.Id),
                 Timestamp = DateTime.Parse((string)row.Timestamp),
@@ -69,8 +85,7 @@ public class SqliteEventRepository : IEventRepository
                 IsGranted = Convert.ToInt32(row.IsGranted) == 1,
                 Reason = (DenialReason)Convert.ToInt32(row.Reason),
                 Description = (string)row.Description
-            };
-            events.Add(ev);
+            });
         }
 
         return events;
