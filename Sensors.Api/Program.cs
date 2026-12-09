@@ -176,3 +176,5 @@ app.MapPost("/api/access/request", async (AccessRequestDto req, IHttpClientFacto
 }).WithTags("Access");
 
 app.Run();
+
+public partial class Program { }
