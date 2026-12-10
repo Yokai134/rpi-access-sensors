@@ -16,6 +16,8 @@ public class LoginResponse
     /// <summary>ФИО пользователя.</summary>
     public string FullName { get; set; } = string.Empty;
 
-    /// <summary>Роль пользователя (Student, Teacher, Admin).</summary>
-    public string Role { get; set; } = string.Empty;
+    /// <summary>
+    /// Роль пользователя (0 - Student, 1 - Teacher, 2 - Admin, 3 - Blocked).
+    /// </summary>
+    public int Role { get; set; }
 }

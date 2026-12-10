@@ -83,7 +83,7 @@ app.MapPost("/api/auth/login", async (LoginRequest req, IUserRepository userRepo
         UserId = user.Id,
         Token = token,
         FullName = user.FullName,
-        Role = user.Role.ToString()
+        Role = (int)user.Role // <--- ИЗМЕНЕНИЕ ЗДЕСЬ
     });
 }).WithTags("Auth");
 
@@ -100,22 +100,27 @@ app.MapPost("/api/users", async (User user, IUserRepository repo) =>
 }).WithTags("Users");
 
 /// <summary>
-/// Получить историю событий (с ФИО, фильтрами и пагинацией).
+/// Получить историю событий (с фильтрацией по пользователю, дате, статусу и пагинацией).
 /// </summary>
 /// <param name="repo">Репозиторий событий.</param>
 /// <param name="userRepo">Репозиторий пользователей.</param>
+/// <param name="userId">ID пользователя (если передан - показываем только его события).</param>
 /// <param name="dateFrom">Фильтр по дате (опционально).</param>
 /// <param name="granted">Фильтр по статусу (опционально).</param>
 /// <param name="page">Номер страницы (по умолчанию 1).</param>
 /// <param name="pageSize">Размер страницы (по умолчанию 20).</param>
 /// <returns>Список событий.</returns>
-app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo, DateTime? dateFrom, bool? granted, int page = 1, int pageSize = 20) =>
+app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo, Guid? userId, DateTime? dateFrom, bool? granted, int page = 1, int pageSize = 20) =>
 {
+    // Получаем события с учетом пагинации и фильтров из базы
     var events = await repo.GetAllAsync(dateFrom, granted, page, pageSize);
     var dtos = new List<AccessEventLogDto>();
 
     foreach (var ev in events)
     {
+        // Если передан userId (студент), фильтруем (показываем только его события)
+        if (userId.HasValue && ev.UserId != userId) continue;
+
         var user = ev.UserId.HasValue ? await userRepo.GetByIdAsync(ev.UserId.Value) : null;
         dtos.Add(new AccessEventLogDto
         {
