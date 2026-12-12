@@ -47,5 +47,18 @@ public class DatabaseInitializer
                 Reason INTEGER NOT NULL,
                 Description TEXT
             );");
+
+        // Таблица устройств (дверей)
+        connection.Execute(@"
+        CREATE TABLE IF NOT EXISTS Devices (
+            Id TEXT PRIMARY KEY,
+            Name TEXT NOT NULL,
+            Type INTEGER NOT NULL
+        );");
+
+        // Добавляем дефолтную дверь, если её нет
+        connection.Execute(@"
+        INSERT OR IGNORE INTO Devices (Id, Name, Type) 
+        VALUES ('11111111-1111-1111-1111-111111111111', 'Главный вход', 0);");
     }
 }

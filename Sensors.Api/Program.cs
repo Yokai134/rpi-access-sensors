@@ -24,6 +24,7 @@ builder.Services.AddSingleton(new AccessSettings());
 builder.Services.AddSingleton(new DatabaseInitializer(connectionString));
 builder.Services.AddSingleton<IUserRepository>(sp => new SqliteUserRepository(connectionString));
 builder.Services.AddSingleton<IEventRepository>(sp => new SqliteEventRepository(connectionString));
+builder.Services.AddSingleton<IDeviceRepository>(sp => new SqliteDeviceRepository(connectionString));
 
 // Сервисы
 builder.Services.AddSingleton<AccessService>();
@@ -179,6 +180,26 @@ app.MapPost("/api/access/request", async (AccessRequestDto req, IHttpClientFacto
         return Results.Problem($"Ошибка связи: {ex.Message}");
     }
 }).WithTags("Access");
+
+/// <summary>
+/// Получить список всех устройств (дверей).
+/// </summary>
+/// <param name="repo">Репозиторий устройств.</param>
+/// <returns>Список устройств в формате JSON.</returns>
+app.MapGet("/api/devices/list", async (IDeviceRepository repo) =>
+    Results.Ok(await repo.GetAllAsync())).WithTags("Devices");
+
+/// <summary>
+/// Создать новое устройство (дверь).
+/// </summary>
+/// <param name="device">Объект устройства (ID, Name, Type).</param>
+/// <param name="repo">Репозиторий устройств.</param>
+/// <returns>Результат создания с ID устройства.</returns>
+app.MapPost("/api/devices/create", async (Device device, IDeviceRepository repo) =>
+{
+    await repo.AddAsync(device);
+    return Results.Ok(new { status = "created", id = device.Id });
+}).WithTags("Devices");
 
 app.Run();
 
