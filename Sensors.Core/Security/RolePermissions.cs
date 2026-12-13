@@ -1,9 +1,7 @@
 ﻿using Sensors.Core.Enums;
-using System;
+using Sensors.Core.Models;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace Sensors.Core.Security;
 
@@ -17,21 +15,14 @@ public static class RolePermissions
     /// </summary>
     private static readonly Dictionary<Role, List<Permission>> Map = new()
     {
-        // Студент: может зайти по карте и смотреть свои логи
         { Role.Student, new List<Permission> { Permission.ViewLogs, Permission.OpenDoor } },
-        
-        // Преподаватель: может управлять студентами (добавлять/блокировать)
         { Role.Teacher, new List<Permission> { Permission.ViewLogs, Permission.OpenDoor, Permission.ManageUsers } },
-        
-        // Админ: может всё, включая настройку системы
         { Role.Admin, new List<Permission> { Permission.ViewLogs, Permission.OpenDoor, Permission.ManageUsers, Permission.ManageSystem } },
-        
-        // Заблокированный: ничего не может
         { Role.Blocked, new List<Permission>() }
     };
 
     /// <summary>
-    /// Проверяет, имеет ли указанная роль определенное право.
+    /// Проверяет наличие базового права у роли.
     /// </summary>
     /// <param name="role">Роль пользователя.</param>
     /// <param name="permission">Проверяемое право.</param>
@@ -39,5 +30,26 @@ public static class RolePermissions
     public static bool HasPermission(Role role, Permission permission)
     {
         return Map.TryGetValue(role, out var permissions) && permissions.Contains(permission);
+    }
+
+    /// <summary>
+    /// Проверяет доступность конкретного устройства для роли.
+    /// </summary>
+    /// <param name="role">Роль пользователя.</param>
+    /// <param name="device">Объект устройства.</param>
+    /// <returns>True, если доступ к устройству разрешен.</returns>
+    /// <remarks>
+    /// Логика фильтрации:
+    /// - Admin видит все двери.
+    /// - Student не видит двери типа 1 (Серверная) и типа 2 (Админская).
+    /// - Teacher не видит двери типа 2 (Админская).
+    /// </remarks>
+    public static bool CanAccessDevice(Role role, Device device)
+    {
+        if (role == Role.Admin) return true;
+        if (role == Role.Blocked) return false;
+        if (role == Role.Student && (device.Type == 1 || device.Type == 2)) return false;
+        if (role == Role.Teacher && device.Type == 2) return false;
+        return true;
     }
 }

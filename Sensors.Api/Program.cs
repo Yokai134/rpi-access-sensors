@@ -1,206 +1,237 @@
-using Serilog;
+п»їusing Serilog;
 using Sensors.Api.DTO;
 using Sensors.Core.Abstractions;
 using Sensors.Core.Enums;
 using Sensors.Core.Models;
+using Sensors.Core.Security;
 using Sensors.Core.Services;
 using Sensors.Core.Settings;
 using Sensors.Infrastructure.Persistence;
 using Sensors.Infrastructure.Sensors;
 
-
 var builder = WebApplication.CreateBuilder(args);
 
-// Настройка логирования Serilog
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
-    .WriteTo.File("logs/sensors.txt", rollingInterval: RollingInterval.Day)
-    .CreateLogger();
+Log.Logger = new LoggerConfiguration().WriteTo.Console().WriteTo.File("logs/sensors.txt", rollingInterval: RollingInterval.Day).CreateLogger();
 builder.Host.UseSerilog();
 
-// Настройки и БД
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=sensors.db";
 builder.Services.AddSingleton(new AccessSettings());
 builder.Services.AddSingleton(new DatabaseInitializer(connectionString));
 builder.Services.AddSingleton<IUserRepository>(sp => new SqliteUserRepository(connectionString));
 builder.Services.AddSingleton<IEventRepository>(sp => new SqliteEventRepository(connectionString));
 builder.Services.AddSingleton<IDeviceRepository>(sp => new SqliteDeviceRepository(connectionString));
-
-// Сервисы
+builder.Services.AddSingleton<ISessionRepository>(sp => new SqliteSessionRepository(connectionString));
 builder.Services.AddSingleton<AccessService>();
-builder.Services.AddSingleton<EventValidator>();
 builder.Services.AddTransient<ISensor, SimulatedSensor>();
 
-// Swagger и CORS
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddCors(options => options.AddPolicy("AllowAll", p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
 
-// Регистрируем HttpClient для связи с Actuator
 builder.Services.AddHttpClient("Actuator", client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["ApiUrls:Actuator"] ?? "https://localhost:7002");
-}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-{
-    ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true });
 
 var app = builder.Build();
-
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
-
+if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
 app.UseCors("AllowAll");
 
 using (var scope = app.Services.CreateScope())
-{
     scope.ServiceProvider.GetRequiredService<DatabaseInitializer>().Initialize();
-}
-
 
 /// <summary>
-/// Авторизация пользователя и выдача токена.
+/// Middleware Р°РІС‚РѕСЂРёР·Р°С†РёРё. РР·РІР»РµРєР°РµС‚ UserId РёР· С‚РѕРєРµРЅР° Рё РїРѕРјРµС‰Р°РµС‚ РІ HttpContext.Items.
 /// </summary>
-/// <param name="req">DTO с логином и паролем.</param>
-/// <param name="userRepo">Репозиторий для проверки пользователя в БД.</param>
-/// <returns>Токен и данные пользователя, либо 401.</returns>
-app.MapPost("/api/auth/login", async (LoginRequest req, IUserRepository userRepo) =>
+app.Use(async (context, next) =>
 {
-    // Ищем пользователя по номеру карты
-    var user = await userRepo.GetByCardNumberAsync(req.Login);
-
-    // Если пользователь не найден или заблокирован - отказ
-    if (user == null || !user.IsActive)
-        return Results.Unauthorized();
-
-    // Генерируем токен (в реальной системе здесь был бы JWT)
-    var token = Guid.NewGuid().ToString();
-
-    return Results.Ok(new LoginResponse
+    if (context.Request.Path.StartsWithSegments("/swagger") ||
+        context.Request.Path.StartsWithSegments("/api/auth/login") ||
+        context.Request.Path.StartsWithSegments("/api/auth/logout"))
     {
-        UserId = user.Id,
-        Token = token,
-        FullName = user.FullName,
-        Role = (int)user.Role // <--- ИЗМЕНЕНИЕ ЗДЕСЬ
-    });
+        await next();
+        return;
+    }
+
+    var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
+    if (string.IsNullOrEmpty(token))
+    {
+        context.Response.StatusCode = 401;
+        await context.Response.WriteAsJsonAsync(new { error = "РўСЂРµР±СѓРµС‚СЃСЏ Р°РІС‚РѕСЂРёР·Р°С†РёСЏ" });
+        return;
+    }
+
+    var sessionRepo = context.RequestServices.GetRequiredService<ISessionRepository>();
+    var userId = await sessionRepo.GetUserIdByTokenAsync(token);
+
+    if (!userId.HasValue)
+    {
+        context.Response.StatusCode = 401;
+        await context.Response.WriteAsJsonAsync(new { error = "РќРµРІР°Р»РёРґРЅС‹Р№ РёР»Рё РёСЃС‚С‘РєС€РёР№ С‚РѕРєРµРЅ" });
+        return;
+    }
+
+    context.Items["UserId"] = userId.Value;
+    await next();
+});
+
+/// <summary>
+/// РђРІС‚РѕСЂРёР·Р°С†РёСЏ Рё СЃРѕР·РґР°РЅРёРµ СЃРµСЃСЃРёРё.
+/// </summary>
+app.MapPost("/api/auth/login", async (LoginRequest req, IUserRepository userRepo, ISessionRepository sessionRepo) =>
+{
+    var user = await userRepo.GetByCardNumberAsync(req.Login);
+    if (user == null || !user.IsActive) return Results.Unauthorized();
+
+    var token = Guid.NewGuid().ToString();
+    await sessionRepo.CreateAsync(token, user.Id, DateTime.UtcNow.AddHours(24));
+
+    return Results.Ok(new LoginResponse { UserId = user.Id, Token = token, FullName = user.FullName, Role = (int)user.Role });
 }).WithTags("Auth");
 
 /// <summary>
-/// Добавить нового пользователя в базу данных (для тестов).
+/// Р—Р°РІРµСЂС€РµРЅРёРµ СЃРµСЃСЃРёРё РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ (Р›РѕРіР°СѓС‚).
 /// </summary>
-/// <param name="user">Объект пользователя.</param>
-/// <param name="repo">Репозиторий пользователей.</param>
-/// <returns>Результат операции.</returns>
-app.MapPost("/api/users", async (User user, IUserRepository repo) =>
+app.MapPost("/api/auth/logout", async (HttpContext context, ISessionRepository sessionRepo) =>
 {
-    await repo.AddAsync(user);
-    return Results.Ok(new { status = "created", id = user.Id });
-}).WithTags("Users");
+    var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
+    if (!string.IsNullOrEmpty(token)) await sessionRepo.DeleteAsync(token);
+    return Results.Ok(new { status = "logged_out" });
+}).WithTags("Auth");
 
 /// <summary>
-/// Получить историю событий (с фильтрацией по пользователю, дате, статусу и пагинацией).
+/// РџРѕР»СѓС‡РёС‚СЊ СЃРїРёСЃРѕРє СѓСЃС‚СЂРѕР№СЃС‚РІ, РґРѕСЃС‚СѓРїРЅС‹С… С‚РµРєСѓС‰РµРјСѓ РїРѕР»СЊР·РѕРІР°С‚РµР»СЋ.
+/// Р¤РёР»СЊС‚СЂР°С†РёСЏ РїСЂРѕРёСЃС…РѕРґРёС‚ РїРѕ СЂРѕР»Рё С‡РµСЂРµР· RolePermissions.CanAccessDevice.
 /// </summary>
-/// <param name="repo">Репозиторий событий.</param>
-/// <param name="userRepo">Репозиторий пользователей.</param>
-/// <param name="userId">ID пользователя (если передан - показываем только его события).</param>
-/// <param name="dateFrom">Фильтр по дате (опционально).</param>
-/// <param name="granted">Фильтр по статусу (опционально).</param>
-/// <param name="page">Номер страницы (по умолчанию 1).</param>
-/// <param name="pageSize">Размер страницы (по умолчанию 20).</param>
-/// <returns>Список событий.</returns>
-app.MapGet("/api/events", async (IEventRepository repo, IUserRepository userRepo, Guid? userId, DateTime? dateFrom, bool? granted, int page = 1, int pageSize = 20) =>
+/// <param name="context">HTTP-РєРѕРЅС‚РµРєСЃС‚ РґР»СЏ РїРѕР»СѓС‡РµРЅРёСЏ UserId РёР· С‚РѕРєРµРЅР°.</param>
+/// <param name="repo">Р РµРїРѕР·РёС‚РѕСЂРёР№ СѓСЃС‚СЂРѕР№СЃС‚РІ.</param>
+/// <param name="userRepo">Р РµРїРѕР·РёС‚РѕСЂРёР№ РїРѕР»СЊР·РѕРІР°С‚РµР»РµР№ РґР»СЏ РїСЂРѕРІРµСЂРєРё СЂРѕР»Рё.</param>
+/// <returns>РћС‚С„РёР»СЊС‚СЂРѕРІР°РЅРЅС‹Р№ СЃРїРёСЃРѕРє СѓСЃС‚СЂРѕР№СЃС‚РІ.</returns>
+app.MapGet("/api/devices/list", async (HttpContext context, IDeviceRepository repo, IUserRepository userRepo) =>
 {
-    // Получаем события с учетом пагинации и фильтров из базы
+    var currentUserId = (Guid)context.Items["UserId"]!;
+    var currentUser = await userRepo.GetByIdAsync(currentUserId);
+    if (currentUser == null) return Results.Unauthorized();
+
+    var allDevices = await repo.GetAllAsync();
+    var allowedDevices = allDevices.Where(d => RolePermissions.CanAccessDevice(currentUser.Role, d)).ToList();
+    return Results.Ok(allowedDevices);
+}).WithTags("Devices");
+
+/// <summary>
+/// РџРѕР»СѓС‡РёС‚СЊ РёСЃС‚РѕСЂРёСЋ СЃРѕР±С‹С‚РёР№.
+/// </summary>
+app.MapGet("/api/events", async (HttpContext context, IEventRepository repo, IUserRepository userRepo, DateTime? dateFrom, bool? granted, int page = 1, int pageSize = 20) =>
+{
+    var currentUserId = (Guid)context.Items["UserId"]!;
+    var currentUser = await userRepo.GetByIdAsync(currentUserId);
+    if (currentUser == null) return Results.Unauthorized();
+
+    Guid? filterUserId = currentUser.Role == Role.Admin ? null : currentUserId;
     var events = await repo.GetAllAsync(dateFrom, granted, page, pageSize);
     var dtos = new List<AccessEventLogDto>();
 
     foreach (var ev in events)
     {
-        // Если передан userId (студент), фильтруем (показываем только его события)
-        if (userId.HasValue && ev.UserId != userId) continue;
-
+        if (filterUserId.HasValue && ev.UserId != filterUserId) continue;
         var user = ev.UserId.HasValue ? await userRepo.GetByIdAsync(ev.UserId.Value) : null;
-        dtos.Add(new AccessEventLogDto
-        {
-            Id = ev.Id,
-            Timestamp = ev.Timestamp,
-            UserFullName = user?.FullName ?? "Неизвестный",
-            DeviceId = ev.DeviceId,
-            IsGranted = ev.IsGranted,
-            Reason = ev.Reason.ToString()
-        });
+        dtos.Add(new AccessEventLogDto { Id = ev.Id, Timestamp = ev.Timestamp, UserFullName = user?.FullName ?? "РќРµРёР·РІРµСЃС‚РЅС‹Р№", DeviceId = ev.DeviceId, IsGranted = ev.IsGranted, Reason = ev.Reason.ToString() });
     }
     return Results.Ok(dtos);
 }).WithTags("Events");
 
 /// <summary>
-/// Запрос на открытие двери с Дашборда (по ID пользователя).
+/// Р—Р°РїСЂРѕСЃ РЅР° РѕС‚РєСЂС‹С‚РёРµ РґРІРµСЂРё.
 /// </summary>
-/// <param name="userId">ID пользователя, запрашивающего доступ.</param>
-/// <param name="httpClientFactory">Фабрика для отправки команды в Actuator.</param>
-/// <param name="userRepo">Репозиторий пользователей.</param>
-/// <param name="eventRepo">Репозиторий событий.</param>
-/// <returns>Результат операции.</returns>
-app.MapPost("/api/access/request", async (AccessRequestDto req, IHttpClientFactory httpClientFactory, IUserRepository userRepo, IEventRepository eventRepo, HttpContext context) =>
+app.MapPost("/api/access/request", async (AccessRequestDto req, HttpContext context, IHttpClientFactory httpClientFactory, IUserRepository userRepo, IEventRepository eventRepo, AccessService accessService) =>
 {
-    var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
+    var requesterId = (Guid)context.Items["UserId"]!;
+    var requester = await userRepo.GetByIdAsync(requesterId);
+    if (requester == null) return Results.Unauthorized();
 
-    var user = await userRepo.GetByIdAsync(req.UserId);
-    if (user == null || !user.IsActive)
-        return Results.BadRequest(new { error = "Доступ запрещен" });
+    if (!RolePermissions.HasPermission(requester.Role, Permission.OpenDoor))
+    {
+        await eventRepo.AddAsync(new AccessEvent { UserId = requesterId, DeviceId = req.DeviceId, Type = AccessType.Api, IsGranted = false, Reason = DenialReason.NoPermission });
+        return Results.Forbid();
+    }
+
+    Guid targetUserId = (req.UserId != null && req.UserId != Guid.Empty) ? req.UserId.Value : requesterId;
+    var targetUser = await userRepo.GetByIdAsync(targetUserId);
+
+    if (targetUser == null || !targetUser.IsActive)
+    {
+        await eventRepo.AddAsync(new AccessEvent { UserId = targetUserId, DeviceId = req.DeviceId, Type = AccessType.Api, IsGranted = false, Reason = DenialReason.Blocked });
+        return Results.BadRequest(new { error = "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ РЅРµ РЅР°Р№РґРµРЅ РёР»Рё Р·Р°Р±Р»РѕРєРёСЂРѕРІР°РЅ" });
+    }
+
+    if (!accessService.CanAccess(targetUser, DateTime.UtcNow))
+    {
+        await eventRepo.AddAsync(new AccessEvent { UserId = targetUserId, DeviceId = req.DeviceId, Type = AccessType.Api, IsGranted = false, Reason = DenialReason.OutOfHours });
+        return Results.BadRequest(new { error = "Р’РЅРµ СЂР°Р±РѕС‡РµРіРѕ РІСЂРµРјРµРЅРё" });
+    }
 
     try
     {
+        var token = context.Request.Headers["Authorization"].ToString().Replace("Bearer ", "");
         var client = httpClientFactory.CreateClient("Actuator");
-        client.DefaultRequestHeaders.Authorization =
-          new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        var response = await client.PostAsJsonAsync("/api/open", new { UserId = user.Id });
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        var response = await client.PostAsJsonAsync("/api/open", new { UserId = targetUserId, DeviceId = req.DeviceId });
 
-        if (!response.IsSuccessStatusCode)
-            return Results.Problem("Ошибка при открытии двери в Actuator");
+        if (!response.IsSuccessStatusCode) return Results.Problem("РћС€РёР±РєР° РїСЂРё РѕС‚РєСЂС‹С‚РёРё РґРІРµСЂРё РІ Actuator");
 
-        var ev = new AccessEvent
-        {
-            UserId = user.Id,
-            DeviceId = Guid.Parse("11111111-1111-1111-1111-111111111111"),
-            Type = AccessType.Api,
-            IsGranted = true,
-            Reason = DenialReason.None,
-            Description = "Удаленное открытие с Дашборда"
-        };
-        await eventRepo.AddAsync(ev);
-
+        await eventRepo.AddAsync(new AccessEvent { UserId = targetUserId, DeviceId = req.DeviceId, Type = AccessType.Api, IsGranted = true, Reason = DenialReason.None, Description = "РЈРґР°Р»РµРЅРЅРѕРµ РѕС‚РєСЂС‹С‚РёРµ" });
         return Results.Ok(new { status = "opened" });
     }
     catch (Exception ex)
     {
-        return Results.Problem($"Ошибка связи: {ex.Message}");
+        return Results.Problem($"РћС€РёР±РєР° СЃРІСЏР·Рё: {ex.Message}");
     }
 }).WithTags("Access");
 
 /// <summary>
-/// Получить список всех устройств (дверей).
+/// РЎРѕР·РґР°С‚СЊ РЅРѕРІСѓСЋ РґРІРµСЂСЊ.
 /// </summary>
-/// <param name="repo">Репозиторий устройств.</param>
-/// <returns>Список устройств в формате JSON.</returns>
-app.MapGet("/api/devices/list", async (IDeviceRepository repo) =>
-    Results.Ok(await repo.GetAllAsync())).WithTags("Devices");
-
-/// <summary>
-/// Создать новое устройство (дверь).
-/// </summary>
-/// <param name="device">Объект устройства (ID, Name, Type).</param>
-/// <param name="repo">Репозиторий устройств.</param>
-/// <returns>Результат создания с ID устройства.</returns>
-app.MapPost("/api/devices/create", async (Device device, IDeviceRepository repo) =>
+app.MapPost("/api/devices/create", async (Device device, HttpContext context, IDeviceRepository repo, IUserRepository userRepo) =>
 {
+    var currentUserId = (Guid)context.Items["UserId"]!;
+    var currentUser = await userRepo.GetByIdAsync(currentUserId);
+    if (currentUser == null || !RolePermissions.HasPermission(currentUser.Role, Permission.ManageSystem)) return Results.Forbid();
+
+    // Р“РµРЅРµСЂРёСЂСѓРµРј РЅРѕРІС‹Р№ ID РЅР° СЃРµСЂРІРµСЂРµ, С‡С‚РѕР±С‹ РёР·Р±РµР¶Р°С‚СЊ РєРѕРЅС„Р»РёРєС‚Р° UNIQUE
+    device.Id = Guid.NewGuid();
+
     await repo.AddAsync(device);
     return Results.Ok(new { status = "created", id = device.Id });
 }).WithTags("Devices");
 
+/// <summary>
+/// РЎРѕР·РґР°С‚СЊ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ. 
+/// </summary>
+app.MapPost("/api/users", async (User user, HttpContext context, IUserRepository repo, IUserRepository userRepo) =>
+{
+    var currentUserId = (Guid)context.Items["UserId"]!;
+    var currentUser = await userRepo.GetByIdAsync(currentUserId);
+    if (currentUser == null || !RolePermissions.HasPermission(currentUser.Role, Permission.ManageUsers)) return Results.Forbid();
+
+    await repo.AddAsync(user);
+    return Results.Ok(new { status = "created", id = user.Id });
+}).WithTags("Users");
+
+/// <summary>
+/// РџРѕР»СѓС‡РёС‚СЊ СЃРїРёСЃРѕРє РїРѕР»СЊР·РѕРІР°С‚РµР»РµР№.
+/// </summary>
+app.MapGet("/api/users", async (HttpContext context, IUserRepository userRepo) =>
+{
+    var currentUserId = (Guid)context.Items["UserId"]!;
+    var currentUser = await userRepo.GetByIdAsync(currentUserId);
+
+    if (currentUser == null || !RolePermissions.HasPermission(currentUser.Role, Permission.ManageUsers))
+        return Results.Forbid();
+
+    var users = await userRepo.GetAllAsync();
+    return Results.Ok(users);
+}).WithTags("Users");
+
 app.Run();
 
-public partial class Program { }
+public partial class Program;

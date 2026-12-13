@@ -34,4 +34,10 @@ public interface IUserRepository
     /// <param name="user">Объект пользователя.</param>
     /// <param name="ct">Токен отмены операции.</param>
     Task AddAsync(User user, CancellationToken ct = default);
+
+    /// <summary>
+    /// Получить список всех пользователей (для админки).
+    /// </summary>
+    /// <param name="ct">Токен отмены операции.</param>
+    Task<IEnumerable<User>> GetAllAsync(CancellationToken ct = default);
 }

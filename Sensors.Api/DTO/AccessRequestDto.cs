@@ -5,6 +5,9 @@
 /// </summary>
 public class AccessRequestDto
 {
-    /// <summary>ID пользователя.</summary>
-    public Guid UserId { get; set; }
+    /// <summary>ID пользователя, для которого открываем дверь (опционально).</summary>
+    public Guid? UserId { get; set; }
+
+    /// <summary>ID двери, которую нужно открыть.</summary>
+    public Guid DeviceId { get; set; }
 }

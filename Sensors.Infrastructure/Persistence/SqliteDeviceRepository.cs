@@ -1,9 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
-
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Sensors.Core.Abstractions;
@@ -32,7 +30,14 @@ public class SqliteDeviceRepository : IDeviceRepository
     public async Task<IEnumerable<Device>> GetAllAsync(CancellationToken ct = default)
     {
         using var connection = new SqliteConnection(_connectionString);
-        return await connection.QueryAsync<Device>("SELECT * FROM Devices");
+        // Ручной маппинг через dynamic: Dapper не конвертирует TEXT в Guid
+        var rawDevices = await connection.QueryAsync("SELECT * FROM Devices");
+        var devices = new List<Device>();
+        foreach (var raw in rawDevices)
+        {
+            devices.Add(MapToDevice(raw));
+        }
+        return devices;
     }
 
     /// <summary>
@@ -46,5 +51,20 @@ public class SqliteDeviceRepository : IDeviceRepository
         await connection.ExecuteAsync(
             "INSERT INTO Devices (Id, Name, Type) VALUES (@Id, @Name, @Type)",
             new { Id = device.Id.ToString(), device.Name, device.Type });
+    }
+
+    /// <summary>
+    /// Преобразует сырые данные из SQLite в объект Device (ручная конвертация Guid).
+    /// </summary>
+    /// <param name="raw">Строка из БД.</param>
+    /// <returns>Объект устройства.</returns>
+    private Device MapToDevice(dynamic raw)
+    {
+        return new Device
+        {
+            Id = Guid.Parse((string)raw.Id),
+            Name = (string)raw.Name,
+            Type = Convert.ToInt32(raw.Type)
+        };
     }
 }
